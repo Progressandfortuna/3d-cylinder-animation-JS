@@ -1,6 +1,11 @@
-window.addEventListener("DOMContentLoaded", () => {
-  const game = document.getElementById("game");
-  const ctx = game.getContext("2d");
+let game;
+let ctx;
+let mediaRecorder;
+let chunks = [];
+
+window.addEventListener("DOMContentLoaded", () => { // Need context from the HTML file. It is dependent upon the canvas element of HTML5.
+  game = document.getElementById("game");
+  ctx = game.getContext("2d");
   const BACKGROUND = "#101010";
   const FOREGROUND = "#00ccff";
 
@@ -34,11 +39,26 @@ function line(p1, p2) {
     };
   }
 
-  function project({x, y, z}) {
-    const px = Math.max(-1, Math.min(1, x / z));
-    const py = Math.max(-1, Math.min(1, y / z));
-    return { x: px, y: py };
+//
+//  function project({x, y, z}) {
+//    const px = Math.max(-1, Math.min(1, x / z));
+//   const py = Math.max(-1, Math.min(1, y / z));
+//   return { x: px, y: py };
+// }
+//
+
+const NEAR_Z = 0.5;
+
+function project({x, y, z}) {
+  if (z <= NEAR_Z) {
+    return null;
   }
+
+  return {
+    x: x / z,
+    y: y / z,
+  };
+}
 
   function translate_z({x, y, z}, dz) {
     return { x, y, z: z + dz };
@@ -54,25 +74,24 @@ function line(p1, p2) {
   const frontVs = [];
   const backVs = [];
 
-  // Generate cylinder: rings at different y-levels
-  const radius = 0.4;
-  const levels = 5;  // y-levels
-  const pointsPerRing = 8;  // points per ring
-  let vs = [];  // combined vertex array
+  // Cylinder is a set of rings at different y-levels.
+  const radius = 0.25;
+  const levels = 5;  // y-levels.
+  const pointsPerRing = 8;  
+  let vs = [];  
 
   for (let level = 0; level < levels; level++) {
-    const y = (level / (levels - 1)) * 0.8 - 0.4;  // spread y from -0.4 to 0.4
-    
+    const y = (level / (levels - 1)) * 0.8 - 0.4;  
+
     for (let i = 0; i < pointsPerRing; i++) {
       const angle = (i / pointsPerRing) * Math.PI * 2;
       const x = radius * Math.cos(angle);
-      const z = radius * Math.sin(angle) + 0.5;  // offset z
+      const z = radius * Math.sin(angle) + 0.5;  
       vs.push({ x, y, z });
       frontVs.push({ x, y, z });
     }
   }
 
-  // Back cylinder (same structure, further out)
   const backStartIdx = vs.length;
   for (let level = 0; level < levels; level++) {
     const y = (level / (levels - 1)) * 0.8 - 0.4;
@@ -80,13 +99,12 @@ function line(p1, p2) {
     for (let i = 0; i < pointsPerRing; i++) {
       const angle = (i / pointsPerRing) * Math.PI * 2;
       const x = radius * Math.cos(angle);
-      const z = radius * Math.sin(angle) + 2;  // farther back
+      const z = radius * Math.sin(angle) + 2; 
       vs.push({ x, y, z });
       backVs.push({ x, y, z });
     }
   }
 
-  // Define faces: connect adjacent points in each ring
   for (let level = 0; level < levels; level++) {
     const ringStart = level * pointsPerRing;
     const ring = [];
@@ -95,7 +113,6 @@ function line(p1, p2) {
     }
     fs.push(ring);
     
-    // Back cylinder ring
     const backRingStart = backStartIdx + level * pointsPerRing;
     const backRing = [];
     for (let i = 0; i < pointsPerRing; i++) {
@@ -105,34 +122,95 @@ function line(p1, p2) {
   }
   const FPS = 60;
   let angle = 0;
+  const cameraOffset = 5; // With 2.5, the back cylinder approached or crossed very small positive depth rotation. This made x/z and y/z values become large, causing pieces to jump toward or clip at the edges. 4 or 5 gives more safety but makes the result smaller. :) However, to avoid the "x" on the screen, we put it 5.
+
+  /*
+  Previous frame code:
 
   function frame() {
     const dt = 1 / FPS;
-    angle += 0.5 * Math.PI * dt;  // slow rotation: 0.25 full rotations per second
+    angle += 0.5 * Math.PI * dt;  // !!! SLOW ROTATION IS 0.25. FAST IS 0.5.
     clear();
     for (const v of frontVs.concat(backVs)) {
       const rotated = rotate_xz(v, angle);
-      point(screen(project(rotated)));
+      const cameraTranslated = translate_z(rotated, cameraOffset);
+      point(screen(project(cameraTranslated)));
     }
     for (const f of fs) {
         for (let i = 0; i < f.length; ++i) {
             const a = vs[f[i]];
-            const b = vs[f[(i + 1) % f.length]]; 
-            line(screen(project(rotate_xz(a, angle))), screen(project(rotate_xz(b, angle))));
+            const b = vs[f[(i + 1) % f.length]];
+
+            const projectedA = screen(project(translate_z(rotate_xz(a, angle), cameraOffset)
+            ));
+
+            const projectedB = screen(project(translate_z(rotate_xz(b, angle), cameraOffset)
+            ));
+
+            line(projectedA, projectedB);
         }
     }
+    setTimeout(frame, 1000 / FPS);
+  }
+  */
+
+  function projectToCanvas(vertex) {
+    const translated = translate_z(rotate_xz(vertex, angle), cameraOffset);
+    const projected = project(translated);
+
+    if (!projected) {
+      return null;
+    }
+
+    const canvasPoint = screen(projected);
+
+    if (
+      !Number.isFinite(canvasPoint.x) ||
+      !Number.isFinite(canvasPoint.y) ||
+      canvasPoint.x < 0 ||
+      canvasPoint.x > game.width ||
+      canvasPoint.y < 0 ||
+      canvasPoint.y > game.height
+    ) {
+      return null;
+    }
+
+    return canvasPoint;
+  }
+
+  function frame() {
+    const dt = 1 / FPS;
+    angle += 0.5 * Math.PI * dt;
+    clear();
+
+    for (const v of frontVs.concat(backVs)) {
+      const canvasPoint = projectToCanvas(v);
+      if (canvasPoint) {
+        point(canvasPoint);
+      }
+    }
+
+    for (const f of fs) {
+      for (let i = 0; i < f.length; ++i) {
+        const a = vs[f[i]];
+        const b = vs[f[(i + 1) % f.length]];
+        const projectedA = projectToCanvas(a);
+        const projectedB = projectToCanvas(b);
+
+        if (projectedA && projectedB) {
+          line(projectedA, projectedB);
+        }
+      }
+    }
+
     setTimeout(frame, 1000 / FPS);
   }
 
   frame();
 });
 
-// Add this to your code, outside DOMContentLoaded:
-let mediaRecorder;
-let chunks = [];
-
 function startRecording() {
-  const stream = game.captureStream(60);  // 60 FPS
+  const stream = game.captureStream(60);  
   mediaRecorder = new MediaRecorder(stream);
   chunks = [];
   
